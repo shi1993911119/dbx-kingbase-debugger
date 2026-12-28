@@ -21,4 +21,38 @@ header #manageConnections{margin-left:auto}header #connection{overflow-wrap:anyw
 /* Split handles remain outside the scrollable data so long identifiers cannot push them away. */
 .splitter{position:relative;touch-action:none;user-select:none;background:var(--muted-panel);z-index:2;outline-offset:-2px}.splitter::after{content:"";position:absolute;background:var(--line);border-radius:2px}.splitter-column{cursor:col-resize;grid-column:2;grid-row:1;border-inline:1px solid var(--line)}.splitter-column::after{width:2px;height:32px;top:calc(50% - 16px);left:2px}.splitter-row{cursor:row-resize;border-block:1px solid var(--line)}.splitter-row::after{width:32px;height:2px;left:calc(50% - 16px);top:2px}#inspectSplitter{grid-row:2}#outputSplitter{grid-column:1/-1;grid-row:2}.splitter:hover,.splitter:focus-visible,.splitter.is-dragging{background:color-mix(in srgb,var(--accent) 16%,var(--panel))}.splitter:focus-visible{outline:2px solid var(--accent)}body.resizing-columns,body.resizing-columns *{cursor:col-resize!important;user-select:none!important}body.resizing-rows,body.resizing-rows *{cursor:row-resize!important;user-select:none!important}
 header,.launch,nav,.message,footer{flex-shrink:0}.pane-title{gap:12px}.pane-title strong{min-width:0;overflow-wrap:anywhere}#sourceOid{white-space:nowrap;flex-shrink:0}.message{overflow-wrap:anywhere}
-#variables table,#stack table{width:max-content;min-width:100%;table-layout:auto}#variables th,#stack th{white-space:nowrap;opacity:1}#variables td,#stack td{white-space:pre;overflow-wrap:normal;word-break:normal;text-overflow:clip;max-width:none}#variables td:first-child{min-width:150px;font-family:var(--font-mono,"SFMono-Regular",Consolas,monospace)}#stack td:nth-child(2){min-width:200px}#variables,#stack{overscroll-behavior:contain}.parameter-name{white-space:normal;overflow:visible;text-overflow:clip;word-break:normal;overflow-wrap:anywhere}.parameter-routine{white-space:pre-wrap}
+#variables table,#stack table{width:max-content;min-width:100%;table-layout:auto}#variables th,#stack th{white-space:nowrap;opacity:1}#variables td,#stack td{white-space:pre;overflow-wrap:normal;word-break:normal;text-overflow:clip;max-width:none}#variables td:first-child{min-width:96px;font-family:var(--font-mono,"SFMono-Regular",Consolas,monospace)}#stack td:nth-child(2){min-width:200px}#variables,#stack{overscroll-behavior:contain}.parameter-name{white-space:normal;overflow:visible;text-overflow:clip;word-break:normal;overflow-wrap:anywhere}.parameter-routine{white-space:pre-wrap}
+
+#dbxPicker,#dbxHint{margin:0 0 12px}
+#dbxHint,#urlHelp,#connectionHelp{line-height:1.55;overflow-wrap:anywhere}
+#urlImport,.credentials{margin-top:14px}
+#urlHelp,#connectionHelp{margin:6px 0 0}
+#advancedProfile{margin-top:14px;border-block:1px solid var(--line)}
+#advancedProfile summary{cursor:pointer;font-weight:500;padding:11px 0}
+#advancedProfile .connection-grid{padding:2px 0 14px}
+#advancedProfile #urlImport{margin:0 0 12px}
+#profileEndpoint{margin-left:12px;font-size:12px;opacity:.72;overflow-wrap:anywhere;font-weight:400}
+#connectionForm .dialog-footer{flex-wrap:wrap}
+#connectionForm .dialog-footer .grow{min-width:0}
+#connectionForm .connection-select-row+.connection-select-row{margin-top:12px}
+#profileMessage{margin-top:12px}
+#profileMessage:empty{display:none}
+
+/* Bound the value's viewport, even for an unbroken string. Keep copy within reach
+   when the user scrolls across a long variable name or type. */
+#variableCopyStatus{color:var(--accent);font-size:12px}
+#variables th{z-index:2}
+#variables td{vertical-align:middle;padding:4px 8px}
+#variables .variable-cell{width:100%;min-width:120px;padding-inline:6px 2px}
+.variable-value{
+  display:block;width:100%;min-width:0;resize:none;overflow:auto;scrollbar-width:none;
+  background:var(--muted-panel);color:inherit;border:1px solid transparent;border-radius:4px;
+  line-height:18px;font-size:12px;padding:3px 6px;white-space:pre;user-select:text;-webkit-user-select:text;
+}
+.variable-value::-webkit-scrollbar{display:none}
+.variable-value:hover{border-color:var(--line)}
+.variable-value:focus{outline:none;border-color:var(--accent);background:var(--panel)}
+.variable-value.sql-null,.variable-value::placeholder{opacity:1;color:color-mix(in srgb,var(--ink) 65%,transparent);font-style:italic}
+#variables .variable-action{position:sticky;right:0;padding-inline:4px 6px;background:var(--panel)}
+.variable-copy{color:var(--accent);border:0;background:transparent;border-radius:4px;height:26px;padding:0 7px}
+.variable-copy:enabled:hover,.variable-copy:focus-visible{background:color-mix(in srgb,var(--accent) 10%,var(--panel))}

@@ -20,17 +20,9 @@ interface PasswordVault {
 }
 
 final class Credentials implements PasswordVault {
-    private final Path helper;
+    private final Path helper = Main.nativeHelper();
     private final boolean windows = System.getProperty("os.name", "").startsWith("Windows");
     private final boolean mac = System.getProperty("os.name", "").startsWith("Mac");
-    Credentials() {
-        Path candidate = null;
-        try {
-            Path location = Paths.get(Main.class.getProtectionDomain().getCodeSource().getLocation().toURI());
-            if (Files.isRegularFile(location)) candidate = location.getParent().resolve(windows ? "credential-helper.exe" : "keychain-helper");
-        } catch (Exception ignored) {}
-        helper = candidate;
-    }
     public boolean available() { return (mac || windows) && helper != null && Files.isRegularFile(helper) && Files.isExecutable(helper); }
     public String label() { return windows ? "Windows 凭据管理器" : mac ? "macOS 钥匙串" : "系统凭据存储"; }
     // Bind an entry to its exact destination. Renaming a connection or changing its driver does not alter identity.

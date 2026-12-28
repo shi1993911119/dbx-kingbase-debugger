@@ -1,13 +1,14 @@
 "use strict";
 const fs=require("node:fs"),path=require("node:path"),assert=require("node:assert/strict");
 const {JSDOM}=require("jsdom");
-const root=path.resolve(__dirname,".."),html=fs.readFileSync(path.join(root,"ui/index.html"),"utf8"),code=fs.readFileSync(path.join(root,"ui/app.js"),"utf8");
+const root=path.resolve(process.env.DBX_TEST_UI_ROOT||path.join(__dirname,"..")),html=fs.readFileSync(path.join(root,"ui/index.html"),"utf8"),code=fs.readFileSync(path.join(root,"ui/app.js"),"utf8");
 const tick=()=>new Promise(resolve=>setTimeout(resolve,10));
 async function until(fn){for(let i=0;i<150&&!fn();i++)await tick();assert.ok(fn(),"UI state did not settle");}
 function createDom(){
   const dom=new JSDOM(html,{runScripts:"outside-only"});
   dom.window.eval(fs.readFileSync(path.join(root,"ui/call-import.js"),"utf8"));
   dom.window.eval(fs.readFileSync(path.join(root,"ui/forms.js"),"utf8"));
+  dom.window.eval(fs.readFileSync(path.join(root,"ui/dbx.js"),"utf8"));
   dom.window.eval(fs.readFileSync(path.join(root,"ui/launcher.js"),"utf8"));
   dom.window.HTMLDialogElement.prototype.showModal=function(){this.open=true;};
   dom.window.HTMLDialogElement.prototype.close=function(){this.open=false;this.dispatchEvent(new dom.window.Event("close"));};
@@ -19,7 +20,7 @@ async function main(){
   const unbound=createDom();unbound.window.dbxPlugin={ready:Promise.resolve({}),onEvent:()=>{},onContext:()=>{},invoke:async()=>({items:[]})};unbound.window.eval(code);await tick();
   assert.equal(unbound.window.document.getElementById("connectionDialog").open,true);assert.equal(unbound.window.document.getElementById("profileSelect").options.length,1);assert.equal(unbound.window.document.getElementById("start").disabled,true);unbound.window.close();
   const dom=createDom(),w=dom.window,$=id=>w.document.getElementById(id);
-  const calls=[],events={};let revision=0,generation="",state="idle",outputs=[],releaseOld,releaseResult;
+  const calls=[],events={},copies=[];let revision=0,generation="",state="idle",outputs=[],releaseOld,releaseResult;
   const preflight={database:"demo_db",user:"demo_user",controlPid:5001,targetPid:5002,extensionVersion:"1.3"};
   const all=[{oid:10001,schema_name:"demo_user",routine_name:"probe",kind:"p",arguments:"p_seed integer",input_count:1},{oid:11,schema_name:"demo_user",routine_name:"format_values",kind:"f",arguments:"p_text text, p_empty text, p_large bigint, p_null text",input_count:4},{oid:12,schema_name:"demo_user",routine_name:"no_args",kind:"p",arguments:"",input_count:0},{oid:13,schema_name:"demo_user",routine_name:"out_args",kind:"p",arguments:"p OUT integer",input_count:0},{oid:14,schema_name:"demo_user",routine_name:"cursor_args",kind:"p",arguments:"output_cursor OUT cursor, p_cursor OUT cursor",input_count:1}];
   const snapshot=()=>({connectionId:"test",revision,state,generation,preflight,outputs,position:state==="paused"?{func:10001,linenumber:5,targetname:"probe(integer)"}:null});
@@ -49,6 +50,9 @@ async function main(){
     }
     throw new Error("Unexpected RPC: "+method);
   }};
+  w.dbxPlugin.copy=async text=>{copies.push(text);return {success:true};};
+  const variableFields=()=>$("variables").querySelectorAll("textarea[readonly]");
+  const copyButtons=()=>$("variables").querySelectorAll(".variable-copy");
   function search(text){$("routineSearch").value=text;$("routineSearch").dispatchEvent(new w.Event("input"));}
   async function choose(oid){$("routine").value=String(oid);$("routine").dispatchEvent(new w.Event("change"));await until(()=>!$("routine").disabled);}
   function input(id,value){$(id).value=value;$(id).dispatchEvent(new w.Event("input"));}
@@ -64,9 +68,12 @@ async function main(){
   $("parameters").click();assert.ok($("parameterDialog").open);assert.match($("parameterRows").textContent,/p_seed.*integer/);assert.equal(w.document.activeElement.id,"parameterValue0");assert.equal($("parameterRows").querySelector('input[type="checkbox"]').checked,true);assert.equal($("parameterValue0").disabled,false);input("parameterValue0","test");assert.equal($("parameterRows").querySelector('input[type="checkbox"]').checked,false);input("parameterValue0","");assert.equal($("parameterRows").querySelector('input[type="checkbox"]').checked,true);
   $("parameterValue0").value="cancelled draft";$("parameterCancel").click();$("parameters").click();assert.equal($("parameterValue0").value,"");
   input("parameterValue0","7");submit();assert.ok(!$("parameterDialog").open);assert.equal(calls.filter(c=>c.method==="debug/start").length,0,"saving values never executes target");
-  $("start").click();assert.ok($("parameterDialog").open);assert.equal($("parameterValue0").value,"7");submit();await until(()=>$("variables").textContent.includes("v_total")&&!$("stepOver").disabled);
+  $("start").click();assert.ok(!$("parameterDialog").open,"manually saved values also skip duplicate confirmation");await until(()=>$("variables").textContent.includes("v_total")&&!$("stepOver").disabled);
   assert.equal(calls.find(c=>c.method==="debug/start").p.arguments[0],"7");assert.match($("pids").textContent,/5002.*5001/);
   assert.equal($("variables").querySelectorAll("img").length,0);assert.match($("variables").textContent,/<img/);assert.ok($("source").querySelector(".current"));assert.equal($("stack").querySelector("tbody td").textContent,"0");
+  assert.equal(variableFields()[0].value,"<img src=x>");assert.equal($("stack").querySelectorAll("button,textarea").length,0);
+  assert.equal(copies.length,0);copyButtons()[0].click();await tick();
+  assert.deepEqual(copies,["<img src=x>"]);assert.equal($("variableCopyStatus").textContent,"已复制");
   assert.equal($("routineSearch").disabled,true);assert.equal($("parameters").disabled,true);
   const sourceRow=$("source").querySelector(".current");events.event({method:"debug/state",params:snapshot()});assert.equal($("source").querySelector(".current"),sourceRow,"unchanged status preserves source controls");
   $("source").querySelector(".current button").click();await until(()=>calls.some(c=>c.method==="debug/removeBreakpoint"));await tick();assert.equal(calls.find(c=>c.method==="debug/removeBreakpoint").p.line,5);
@@ -88,6 +95,26 @@ async function main(){
   assert.deepEqual(Array.from(calls.filter(c=>c.method==="debug/start").at(-1).p.arguments),[null,"7","9223372036854775800",null],"pure OUT is always NULL; IN/INOUT retain declaration order");
   finish([{name:"p_result",mode:"OUT",type:"integer",value:"14"},{name:"p_total",mode:"INOUT",type:"bigint",value:"9223372036854775807"},{name:"p_note",mode:"OUT",type:"varchar",value:null}]);
   assert.match($("variables").textContent,/p_resultOUTinteger14/);assert.match($("variables").textContent,/9223372036854775807/);assert.match($("variables").textContent,/p_noteOUTvarcharNULL/);assert.match($("message").textContent,/返回值/);
+  for(const button of copyButtons())button.click();
+  await tick();
+  assert.deepEqual(copies.slice(-3),["14","9223372036854775807","NULL"]);
+  assert(variableFields()[2].classList.contains("sql-null"));
+  const raw=" \t</textarea><script>alert(1)</script>\r\n第二行\n第三行\n第四行\t ";
+  finish([{name:"return_value",mode:"RETURN",type:"text",value:raw},{name:"empty",mode:"OUT",type:"text",value:""},
+    {name:"literal",mode:"OUT",type:"text",value:"NULL"},{name:"count",mode:"OUT",type:"int4",value:0}]);
+  assert.equal(variableFields()[0].rows,3);assert.equal(variableFields()[0].value,raw.replace("\r\n","\n"));
+  assert.equal($("variables").querySelectorAll("script").length,0);
+  assert.equal(variableFields()[1].value,"");assert(copyButtons()[1].disabled);
+  assert(!variableFields()[2].classList.contains("sql-null"));
+  copyButtons()[0].click();copyButtons()[3].click();await tick();
+  assert.deepEqual(copies.slice(-2),[raw,"0"]);
+  let rejectLate;
+  w.dbxPlugin.copy=()=>new Promise((_,reject)=>rejectLate=reject);
+  copyButtons()[0].click();
+  finish([{name:"new_output",mode:"OUT",type:"text",value:"new"}]);
+  rejectLate(Error("synthetic failure"));await tick();
+  assert.equal($("variableCopyStatus").textContent,"","a late copy cannot affect the next snapshot");
+  assert.notEqual(w.document.activeElement,variableFields()[0]);
   $("start").click();assert.equal($("parameterValue0").value,"");assert.equal($("parameterValue2").value,"9223372036854775800","returned INOUT does not overwrite saved initial value");
   const inoutNull=$("parameterRows").querySelector('[data-parameter="2"] input[type="checkbox"]');inoutNull.checked=true;inoutNull.dispatchEvent(new w.Event("change"));assert.equal($("parameterValue2").disabled,false);assert.equal($("parameterValue2").value,"");submit();await until(()=>$("state").textContent==="已暂停");assert.equal(calls.filter(c=>c.method==="debug/start").at(-1).p.arguments[2],null);assert.ok(!$("variables").textContent.includes("9223372036854775807"),"new run clears previous output values");$("stop").click();await until(()=>$("state").textContent==="已停止");
   search("cursor_args");await until(()=>$("routine").options.length===2&&$("routine").options[1].value==="14");await choose(14);$("start").click();
@@ -102,6 +129,6 @@ async function main(){
   $("start").click();submit();await until(()=>$("state").textContent==="已暂停");assert.equal($("resultTab").disabled,true);assert.equal($("resultPanel").textContent,"");$("stop").click();await until(()=>$("state").textContent==="已停止");
   search("probe");await until(()=>$("routine").options.length===2&&$("routine").options[1].value==="10001");await choose(10001);$("start").click();assert.equal($("parameterValue0").value,"7","same OID retains saved draft within this workbench");submit();await until(()=>$("state").textContent==="已暂停");
   w.dispatchEvent(new w.Event("pagehide"));assert.ok(calls.some(c=>c.notification?.[0]==="debug/stop"));await events.close();assert.ok(calls.filter(c=>c.method==="debug/stop").length>=2,"host close handshake stops active target");
-  dom.window.close();console.log("PASS: server name search and races; parameter dialog, IN/OUT/INOUT; cursor grids, multi/empty/NULL results, duplicate labels, bigint, truncation, late result races, new-run clearing; debug lifecycle and safe text rendering");
+  dom.window.close();console.log("PASS: server name search and races; parameter dialog, IN/OUT/INOUT; cursor grids, multi/empty/NULL results, duplicate labels, bigint, truncation, late result races, new-run clearing; debug lifecycle, safe text rendering, variable and OUT/INOUT/RETURN copy");
 }
 main().catch(e=>{console.error(e);process.exit(1);});

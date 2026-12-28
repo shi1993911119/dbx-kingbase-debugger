@@ -2,16 +2,17 @@
   "manifest_version": 1,
   "id": "io.github.shi1993911119.kingbase-debugger",
   "name": "金仓 PL/SQL 调试器",
-  "version": "0.9.3",
+  "version": "0.10.3",
   "publisher": "shi1993911119",
-  "description": "KingbaseES Oracle 兼容模式 PL/SQL 断点、单步、变量与调用栈调试；使用两条专用 JDBC 连接。",
+  "description": "关联 DBX 金仓连接，右键定位过程或函数。通过两条专用 JDBC 连接进行 PL/SQL 调试。",
   "engines": {
-    "dbx": ">=0.6.65-beta.20261103.1",
+    "dbx": ">=0.6.85",
     "host_api": "^1.0"
   },
   "permissions": [
     "host.events",
-    "host.workbench"
+    "host.workbench",
+    "host.connections:read"
   ],
   "entrypoints": {
     "backend": {
@@ -56,6 +57,20 @@
           "default_visible": true
         }
       ]
+    },
+    {
+      "type": "context-menu",
+      "id": "io.github.shi1993911119.kingbase-debugger.connection",
+      "label": "金仓调试",
+      "menu": "connection",
+      "dynamic": true
+    },
+    {
+      "type": "context-menu",
+      "id": "io.github.shi1993911119.kingbase-debugger.routine",
+      "label": "金仓调试",
+      "menu": "routine",
+      "dynamic": true
     }
   ],
   "icon": "assets/debugger.svg",

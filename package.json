@@ -1,16 +1,16 @@
 {
   "name": "dbx-kingbase-debugger",
   "private": true,
-  "version": "0.9.3",
+  "version": "0.10.3",
   "scripts": {
     "test:ui": "node scripts/test-ui.cjs",
     "test:import": "node scripts/test-call-import.cjs && node scripts/test-import-ui.cjs",
     "test:backend": "sh scripts/test-backend.sh",
     "build": "sh scripts/build.sh",
-    "test:launcher": "node scripts/test-launcher.cjs",
+    "test:launcher": "node scripts/test-launcher.cjs && node scripts/test-dbx.cjs",
     "test:layout": "node scripts/test-layout.cjs",
     "test:shortcuts": "node scripts/test-shortcuts.cjs",
-    "test:browser": "node scripts/test-browser-forms.cjs",
+    "test:browser": "node scripts/test-browser-forms.cjs && node scripts/test-dbx-browser.cjs",
     "verify:packages": "python3 scripts/verify-packages.py",
     "release:metadata": "node scripts/release-metadata.mjs"
   },

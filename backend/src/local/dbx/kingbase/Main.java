@@ -12,7 +12,7 @@ import java.util.concurrent.atomic.AtomicLong;
 
 /** DBX Sidecar Protocol v1. stdout contains JSON-RPC only. Requires Java 11+. */
 public final class Main {
-    public static final String ID = "io.github.shi1993911119.kingbase-debugger", VERSION = "0.9.3";
+    public static final String ID = "io.github.shi1993911119.kingbase-debugger", VERSION = "0.10.3";
     static final Gson JSON = new GsonBuilder().serializeNulls().disableHtmlEscaping().create();
     static final int MAX_JSON = 8 * 1024 * 1024;
     final Map<String, Session> sessions = new ConcurrentHashMap<>();
@@ -23,7 +23,17 @@ public final class Main {
     final PrintWriter output;
     final Profiles profiles;
     final PasswordVault passwords;
+    final JdbcPicker jdbcPicker = new JdbcPicker(nativeHelper());
     volatile boolean initialized;
+
+    static Path nativeHelper() {
+        try {
+            Path location = Paths.get(Main.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+            if (Files.isRegularFile(location)) return location.getParent().resolve(
+                System.getProperty("os.name", "").startsWith("Windows") ? "credential-helper.exe" : "keychain-helper");
+        } catch (Exception ignored) {}
+        return null;
+    }
 
     Main(PrintWriter output) { this(output, System.getenv("DBX_PLUGIN_DATA_DIR")); }
     Main(PrintWriter output, String dataDir) { this(output,dataDir,new Credentials()); }
@@ -87,11 +97,22 @@ public final class Main {
 
     Object dispatch(String method, JsonObject p) throws Exception {
         switch (method) {
+            case "contextMenu/resolve/" + ID + ".connection":
+            case "contextMenu/resolve/" + ID + ".routine": {
+                JsonObject context = object(p, method.endsWith(".routine") ? "routine" : "connection");
+                if (!"kingbase".equalsIgnoreCase(str(context,"dbType","")) || !str(context,"packageName","").isEmpty())
+                    return map("items", new ArrayList<>());
+                return map("items", Collections.singletonList(map("label","金仓调试",
+                    "action",map("type","open-workbench","workbench",ID+".main"))));
+            }
+            case "profiles/pickJdbc": return map("path",jdbcPicker.pick(required(p,"tabId")));
+            case "profiles/cancelPickJdbc": return map("cancelled",jdbcPicker.cancel(required(p,"tabId")));
             case "profiles/list": {
                 synchronized (sessions) {
                     List<JsonObject> items = profiles.list();
                     for (JsonObject item : items) {
-                        item.addProperty("connected", sessions.containsKey(str(item,"id","")));
+                        item.addProperty("connected", sessions.containsKey(sessionKey(Profiles.id(item),p)));
+                        if (item.get("connected").getAsBoolean()) item.addProperty("sessionId",sessionKey(Profiles.id(item),p));
                         try { item.addProperty("passwordSaved",passwords.has(item)); }
                         catch(Failure e) { item.addProperty("passwordSaved",false);item.addProperty("passwordStatusUnknown",true); }
                     }
@@ -101,9 +122,14 @@ public final class Main {
             case "profiles/save": {
                 synchronized (sessions) {
                     JsonObject profile = Profiles.normalize(object(p,"profile"),false);
-                    if (sessions.containsKey(str(profile,"id",""))) throw new Failure(-32021,"请先断开此调试连接，再编辑配置");
                     JsonObject previous = profiles.list().stream().filter(row -> Profiles.id(row).equals(Profiles.id(profile))).findFirst().orElse(null);
                     String action = str(p,"passwordAction","keep");
+                    if (profileInUse(Profiles.id(profile))) {
+                        // A second tab may open the same saved profile, but may not edit it.
+                        if (action.equals("keep") && profile.equals(previous) && !sessions.containsKey(sessionKey(Profiles.id(profile),p))) return previous;
+                        throw new Failure(-32021,"请先在所有工作台断开此调试连接，再编辑配置");
+                    }
+                    profiles.checkBinding(profile);
                     if(!Arrays.asList("keep","store","remove").contains(action))throw new Failure(-32602,"无效的密码保存操作");
                     if(action.equals("store") && (!p.has("password") || !p.get("password").isJsonPrimitive() || !p.getAsJsonPrimitive("password").isString()))throw new Failure(-32602,"请在本地输入要保存的密码");
                     // A destination change can never silently inherit another endpoint's credential.
@@ -117,7 +143,7 @@ public final class Main {
             case "profiles/delete": {
                 synchronized (sessions) {
                     String id = Profiles.id(p);
-                    if (sessions.containsKey(id)) throw new Failure(-32021,"请先断开此调试连接，再删除配置");
+                    if (profileInUse(id)) throw new Failure(-32021,"请先在所有工作台断开此调试连接，再删除配置");
                     passwords.remove(profiles.get(id));
                     profiles.delete(id); return map("success",true);
                 }
@@ -133,18 +159,21 @@ public final class Main {
                 if (!token.matches("[a-zA-Z0-9-]{1,80}")) throw new Failure(-32602,"无效的连接请求标识");
                 synchronized (sessions) {
                     if (cancelledPrivateConnects.remove(token)) throw new Failure(-32022,"连接建立已取消");
-                    String id = Profiles.id(p);
-                    JsonObject profile = profiles.get(id);
+                    String profileId = Profiles.id(p);
+                    String id = sessionKey(profileId,p);
+                    JsonObject profile = profiles.get(profileId);
+                    if (p.has("expectedProfile") && !profile.equals(Profiles.normalize(object(p,"expectedProfile"),true)))
+                        throw new Failure(-32021,"调试配置已变更，请重新打开连接管理");
                     Session same = sessions.get(id);
                     if (same != null) return map("profile",profile,"status",same.status());
                     // Keep the old idle connection usable if the new connection fails.
-                    for (Session s : sessions.values()) if (s.id.startsWith("private-")) s.idle();
+                    for (Session s : sessions.values()) if (sameWorkbench(s.id,id)) s.idle();
                     String password = password(p,profile);
                     Session next = new Session(id,new Factory(Profiles.connection(profile,password)));
                     try { next.open(); }
                     catch (Exception e) { next.close(); throw e; }
                     if (cancelledPrivateConnects.remove(token)) { next.close(); throw new Failure(-32022,"连接建立已取消"); }
-                    try { for (Session old : sessions.values()) if (old.id.startsWith("private-")) old.idle(); }
+                    try { for (Session old : sessions.values()) if (sameWorkbench(old.id,id)) old.idle(); }
                     catch (Failure e) { next.close(); throw e; }
                     // An unsuccessful connection must not overwrite a working saved password.
                     try {
@@ -154,7 +183,7 @@ public final class Main {
                         }
                     } catch(Exception e) { next.close();throw e; }
                     if (cancelledPrivateConnects.remove(token)) { next.close(); throw new Failure(-32022,"连接建立已取消"); }
-                    for (String oldId : new ArrayList<>(sessions.keySet())) if (oldId.startsWith("private-")) {
+                    for (String oldId : new ArrayList<>(sessions.keySet())) if (sameWorkbench(oldId,id)) {
                         Session old = sessions.remove(oldId); if (old != null) old.close();
                     }
                     sessions.put(id,next); return map("profile",profile,"status",next.status());
@@ -164,7 +193,7 @@ public final class Main {
                 String token = str(p,"requestToken","");
                 if (token.matches("[a-zA-Z0-9-]{1,80}")) cancelledPrivateConnects.add(token);
                 synchronized (sessions) {
-                    String id = Profiles.id(p);
+                    String id = sessionKey(Profiles.id(p),p);
                     Session s = sessions.remove(id); if (s != null) s.close();
                     return map("success",true);
                 }
@@ -194,7 +223,7 @@ public final class Main {
             }
             case "debug/status": return session(p).status();
             case "debug/preflight": return session(p).preflight;
-            case "debug/listRoutines": return session(p).searchRoutines(str(p, "schema", ""), str(p, "search", ""));
+            case "debug/listRoutines": return session(p).searchRoutines(str(p, "schema", ""), str(p, "search", ""), str(p,"exactKind",""));
             case "debug/parameters": return session(p).parameters(oid(p));
             case "debug/source": return session(p).source(oid(p));
             case "debug/start": return session(p).start(oid(p), array(p, "arguments"));
@@ -208,6 +237,23 @@ public final class Main {
             case "debug/stop": return session(p).stop(required(p, "generation"));
             default: throw new Failure(-32601, "Unknown method: " + method);
         }
+    }
+    // DBX shares one sidecar between toolbar and connection-bound tabs. Only the
+    // profile UUID is durable. Each tab owns its pair of physical sessions.
+    static String sessionKey(String profileId, JsonObject request) {
+        String tab = str(request,"tabId","");
+        if (tab.isEmpty()) return profileId;
+        if (!tab.matches("[A-Za-z0-9-]{1,80}")) throw new Failure(-32602,"无效的工作台标识");
+        return profileId + ":" + tab;
+    }
+    static boolean sameWorkbench(String a,String b) {
+        if (!a.startsWith("private-")) return false;
+        int left = a.indexOf(':'), right = b.indexOf(':');
+        if (left < 0 || right < 0) return left == right;
+        return a.substring(left).equals(b.substring(right));
+    }
+    boolean profileInUse(String profileId) {
+        return sessions.keySet().stream().anyMatch(key -> key.equals(profileId) || key.startsWith(profileId + ":"));
     }
     String password(JsonObject p,JsonObject profile) {
         if(p.has("useSavedPassword") && p.get("useSavedPassword").getAsBoolean()) {
@@ -290,18 +336,28 @@ public final class Main {
             return routineRows(schema, "");
         }
         Map<String,Object> searchRoutines(String schema, String search) throws Exception {
+            return searchRoutines(schema,search,"");
+        }
+        Map<String,Object> searchRoutines(String schema, String search,String exactKind) throws Exception {
             String term = search.trim();
             if (term.length() > 256) throw new Failure(-32602, "搜索名称最多 256 个字符");
-            List<Map<String,Object>> rows = routineRows(schema, term);
+            if (!exactKind.isEmpty() && (term.isEmpty() || !(exactKind.equals("p") || exactKind.equals("f"))))
+                throw new Failure(-32602,"无效的过程或函数目标");
+            List<Map<String,Object>> rows = routineRows(schema, term, exactKind);
             boolean truncated = rows.size() > 500;
             return map("items", truncated ? new ArrayList<>(rows.subList(0, 500)) : rows, "truncated", truncated, "limit", 500, "search", term);
         }
         List<Map<String,Object>> routineRows(String schema, String search) throws Exception {
+            return routineRows(schema,search,"");
+        }
+        List<Map<String,Object>> routineRows(String schema, String search, String exactKind) throws Exception {
             synchronized (controlLock) {
                 synchronized (this) { idle(); }
                 open();
                 if (schema.isEmpty()) schema = String.valueOf(preflight.get("user"));
                 String sql = "SELECT p.oid::bigint AS oid, n.nspname AS schema_name, p.proname AS routine_name, p.prokind::text AS kind, sys_get_function_arguments(p.oid) AS arguments, p.pronargs AS input_count, p.proargmodes::text AS argument_modes FROM sys_proc p JOIN sys_namespace n ON n.oid=p.pronamespace JOIN sys_language l ON l.oid=p.prolang WHERE n.nspname=? AND l.lanname IN ('plsql','plpgsql') AND p.prokind IN ('p','f')";
+                if (!exactKind.isEmpty())
+                    return query(control,sql+" AND p.proname=? AND p.prokind::text=? ORDER BY p.oid LIMIT 501",15,schema,search,exactKind);
                 // Omit an empty search predicate: Oracle compatibility mode may treat an empty string as NULL.
                 if (!search.isEmpty()) sql += " AND position(lower(CAST(? AS text)) in lower(p.proname))>0";
                 sql += " ORDER BY p.proname,p.oid LIMIT 501";
@@ -643,6 +699,11 @@ public final class Main {
             JsonObject p = new JsonObject();
             p.addProperty("id",requireId ? id(source) : str(source,"id","").isEmpty() ? "private-"+UUID.randomUUID() : id(source));
             for (String key : Arrays.asList("name","host","database","username","jdbcJar")) p.addProperty(key,text(source,key,key.equals("jdbcJar")?4096:256));
+            if (source.has("dbxConnectionId")) {
+                String binding = text(source,"dbxConnectionId",256);
+                if (!binding.matches("[a-zA-Z0-9._:/-]+")) throw new Failure(-32602,"DBX 连接标识无效");
+                p.addProperty("dbxConnectionId",binding);
+            }
             if (str(p,"host","").matches(".*[/?#@\\s].*")) throw new Failure(-32602,"主机地址无效");
             p.addProperty("port",integer(source,"port",1,65535));
             p.addProperty("timeout",integer(source,"timeout",1,60));
@@ -669,6 +730,14 @@ public final class Main {
         synchronized JsonObject get(String id) {
             for (JsonObject p : list()) if (id.equals(str(p,"id",""))) return p;
             throw new Failure(-32602,"此插件连接已删除，请刷新连接列表");
+        }
+        void checkBinding(JsonObject profile) {
+            if (!profile.has("dbxConnectionId")) return;
+            for (JsonObject other : list()) {
+                if (!id(profile).equals(id(other)) && profile.get("dbxConnectionId").equals(other.get("dbxConnectionId"))
+                        && profile.get("database").equals(other.get("database")))
+                    throw new Failure(-32602,"这个 DBX 连接和数据库已关联调试配置，请选择已有配置");
+            }
         }
         synchronized JsonObject save(JsonObject source) {
             JsonObject profile = normalize(source,false);
@@ -719,7 +788,7 @@ public final class Main {
             password = str(connection,"password",str(object(connection,"connection_secrets"),"password","")).toCharArray();
             String jarPath = required(external,"jdbc_jar");
             Path jar = Paths.get(jarPath).toAbsolutePath().normalize();
-            if (!Files.isRegularFile(jar) || !jar.toString().endsWith(".jar")) throw new Failure(-32602,"请选择本机 Kingbase JDBC jar 文件");
+            if (!JdbcPicker.isJar(jar)) throw new Failure(-32602,"请选择本机 Kingbase JDBC jar 文件");
             loader = new URLClassLoader(new URL[]{jar.toUri().toURL()}, Main.class.getClassLoader());
             try { driver=(Driver)Class.forName("com.kingbase8.Driver",true,loader).getDeclaredConstructor().newInstance(); }
             catch (Exception e) { loader.close(); throw new Failure(-32020,"无法加载 com.kingbase8.Driver，请检查 Kingbase 官方 JDBC 文件"); }
@@ -781,7 +850,7 @@ public final class Main {
     }
     void abortConnection(Connection c){if(c!=null)try{cancellation.submit(()->{try{c.abort(cancellation);}catch(Exception e){closeConnection(c);}});}catch(RejectedExecutionException e){closeConnection(c);}}
     static void closeConnection(Connection c){if(c!=null)try{c.close();}catch(Exception ignored){}}
-    void close(){for(Session s:sessions.values())s.close();sessions.clear();requests.shutdownNow();deadlines.shutdownNow();cancellation.shutdown();}
+    void close(){jdbcPicker.close();for(Session s:sessions.values())s.close();sessions.clear();requests.shutdownNow();deadlines.shutdownNow();cancellation.shutdown();}
     synchronized void response(JsonElement id,Object result,Failure error){Map<String,Object> r=map("jsonrpc","2.0","id",id);if(error==null)r.put("result",result);else r.put("error",map("code",error.code,"message",error.getMessage()));output.println(JSON.toJson(r));}
     synchronized void event(String method,Object p){output.println(JSON.toJson(map("jsonrpc","2.0","method",method,"params",p)));}
     static ThreadFactory daemon(String name){return r->{Thread t=new Thread(r,"kingbase-"+name);t.setDaemon(true);return t;};}

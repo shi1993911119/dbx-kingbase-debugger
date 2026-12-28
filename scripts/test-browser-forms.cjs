@@ -67,9 +67,20 @@ async function main(){
     await frame.locator("#importText").press("Enter");assert.equal(await count("debug/start"),0);assert.equal(await frame.locator("#parameterDialog").evaluate(dialog=>dialog.open),false,"textarea Enter must remain a newline");
     await frame.locator("#importConfirm").click();await frame.locator("#parameterDialog[open]").waitFor();assert.equal(await frame.locator("#parameterValue0").inputValue(),"8");
     await frame.locator("#parameterValue0").press("Enter");await frame.locator("#parameterDialog").waitFor({state:"hidden"});assert.equal(await count("debug/start"),0);
-    await frame.locator("#start").click();await frame.locator("#parameterConfirm").click();await frame.locator("#stepOver:enabled").waitFor();assert.equal(await count("debug/start"),1);
+    await frame.locator("#start").click();
+    assert.equal(await frame.locator("#parameterDialog").isVisible(),false,"no second dialog after saving a pasted call");
+    await frame.locator("#stepOver:enabled").waitFor();assert.equal(await count("debug/start"),1);
+    assert.deepEqual(await frame.locator("body").evaluate(()=>testRPC.calls.find(call=>call.method==="debug/start").p.arguments),["8"]);
     await frame.locator("#stepOver").focus();await frame.locator("#stepOver").press("F8");assert.equal(await count("debug/stepOver"),1);
     await frame.locator("#stop").click();await frame.locator("#manageConnections:enabled").waitFor();
+    await frame.locator("#parameters").click();await frame.locator("#parameterConfirm").click();
+    await frame.locator("#importCall").click();await frame.locator("#importText").fill("CALL synthetic.probe(9);");
+    await frame.locator("#importConfirm").click();await frame.locator("#parameterValue0").press("Escape");
+    await frame.locator("#start").click();
+    assert.ok(await frame.locator("#parameterDialog").isVisible(),"cancelling a new import for the same object requires confirmation");
+    assert.equal(await frame.locator("#parameterValue0").inputValue(),"9");assert.equal(await count("debug/start"),1);
+    await frame.locator("#parameterCancel").click();
+    await frame.locator("#parameters").click();await frame.locator("#parameterConfirm").click();
     await frame.locator("#manageConnections").click();await frame.locator("#profileDisconnect").click();await frame.locator("#profileConnect:enabled").waitFor();
     await frame.locator("body").evaluate(()=>{testRPC.failConnect=true;});
     await frame.locator("#profileConnect").click();await frame.locator('#profileMessage:text-is("Synthetic connection failure")').waitFor();
@@ -81,6 +92,9 @@ async function main(){
     assert.match(await frame.locator("#profileMessage").textContent(),/有效的连接信息/);
     await frame.locator("#profileHost").fill("localhost");await frame.locator("#profilePassword").press("Enter");await frame.locator("#connectionDialog").waitFor({state:"hidden"});
     assert.equal(await count("profiles/connect"),attempts+1,"password Enter connects once without form submission");
+    await frame.locator("#start").click();
+    assert.ok(await frame.locator("#parameterDialog").isVisible(),"reconnecting to the same profile invalidates saved parameters");
+    assert.equal(await frame.locator("#parameterValue0").inputValue(),"");assert.equal(await count("debug/start"),1);
     assert.deepEqual(errors,[]);
     console.log("PASS: real Chromium allow-scripts-only sandbox clicks: saved-password test/connect, parameter save/start, pasted call, Enter handling, F8, validation before disabling, failed-connect retry; synthetic-only RPCs, no database");
   }catch(error){

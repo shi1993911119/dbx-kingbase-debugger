@@ -15,4 +15,4 @@ The bundled bytes were compared with that official artifact on 2026-11-05 and ma
 
 A Java 11+ runtime, DBX, and the proprietary Kingbase JDBC driver are **not bundled**. Users supply them locally under their respective licenses. The mock JDBC driver under `backend/test` is test code and is excluded from packages.
 
-Development-only npm dependencies are recorded in `package-lock.json` and are excluded from the plugin. The official `@dbx-app/plugin-cli@0.1.10` builds unsigned review candidates and is not bundled in the plugin.
+Development-only npm dependencies are recorded in `package-lock.json` and are excluded from the plugin. The official `@dbx-app/plugin-cli@0.1.11` builds unsigned review candidates and is not bundled in the plugin.

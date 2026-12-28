@@ -17,7 +17,7 @@ async function runKeymap(mac=false){
     if(method==="debug/listRoutines")return{items:[{oid:42,schema_name:"demo_user",routine_name:"probe",arguments:"",kind:"p"}]};
     if(method==="debug/source")return{source:"BEGIN\n  NULL;\n  NULL;\nEND;"};
     if(method==="debug/parameters")return{supported:true,parameters:[]};
-    if(method==="debug/inspect")return{variables:[],stack:[],breakpoints};
+    if(method==="debug/inspect")return{variables:[{name:"v_note",value:"long variable value"}],stack:[],breakpoints};
     if(method==="debug/start"){generation="g"+(revision+1);state="paused";revision++;return snapshot();}
     if(["debug/stepOver","debug/stepInto","debug/continue"].includes(method)){
       if(delayStep){delayStep=false;await new Promise(resolve=>releaseStep=resolve);}
@@ -32,7 +32,7 @@ async function runKeymap(mac=false){
     if(method==="debug/removeBreakpoint"){breakpoints=breakpoints.filter(b=>b.func!==p.oid||b.linenumber!==p.line);return{success:true};}
     throw Error("Unexpected RPC "+method);
   }};
-  for(const file of ["ui/forms.js","ui/launcher.js","ui/call-import.js","ui/app.js"])w.eval(read(file));
+  for(const file of ["ui/forms.js","ui/dbx.js","ui/launcher.js","ui/call-import.js","ui/app.js"])w.eval(read(file));
   const count=method=>calls.filter(call=>call.method===method).length;
   function key(name,mods={},target=w.document.body){const event=new w.KeyboardEvent("keydown",{key:name,bubbles:true,cancelable:true,...mods});target.dispatchEvent(event);return event;}
   const stopMods=mac?{metaKey:true}:{ctrlKey:true},breakpointMods=stopMods;
@@ -45,7 +45,20 @@ async function runKeymap(mac=false){
   for(const [id,shortcut] of [["stepOver","F8"],["stepInto","F7"],["continue",mac?"Meta+Alt+R":"F9"],["stop",mac?"Meta+F2":"Control+F2"],["start",mac?"Control+D":"Shift+F9"]]){assert.equal($(id).getAttribute("aria-keyshortcuts"),shortcut);assert.ok($(id).title.includes($(id).querySelector("kbd").textContent));}
   startKey();assert.equal($("parameterDialog").open,true);assert.equal(count("debug/start"),0,"Shift+F9 opens confirmation without execution");
   assert.equal(startKey($("parameterConfirm")).defaultPrevented,false);assert.equal(count("debug/start"),0,"shortcut cannot confirm an open dialog");$("parameterCancel").click();
-  await start();
+  $("importCall").click();$("importText").value="CALL demo_user.probe();";$("importConfirm").click();
+  await until(()=>$("parameterDialog").open);
+  $("parameterConfirm").click();assert.equal(count("debug/start"),0);
+  assert.equal(startKey().defaultPrevented,true);
+  assert.equal($("parameterDialog").open,false,"start shortcut uses the saved import once");
+  await settled();assert.equal(count("debug/start"),1);
+  const field=$("variables").querySelector("textarea");
+  field.focus();
+  assert(key("a",stopMods,field).defaultPrevented);
+  assert.deepEqual([field.selectionStart,field.selectionEnd],[0,field.value.length]);
+  assert.equal(key("c",stopMods,field).defaultPrevented,false,"let the system copy the current selection");
+  assert.equal(key("a",stopMods,$("routineSearch")).defaultPrevented,false,"only intercept Select All in variable values");
+  assert.equal(key("F8",{},field).defaultPrevented,false);
+  field.blur();
   assert.equal(key("F8").defaultPrevented,true);await settled();assert.equal(count("debug/stepOver"),1);
   key("F7");await settled();assert.equal(count("debug/stepInto"),1);
   const before=calls.length;
