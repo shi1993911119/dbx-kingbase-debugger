@@ -1,5 +1,7 @@
 import Foundation
 import Security
+import AppKit
+import UniformTypeIdentifiers
 
 // A small, fixed-service helper. It has no command-line credential parameters or logging.
 // Use the file-based login keychain so a locally built, unsigned DBX plugin needs no app entitlement.
@@ -10,6 +12,24 @@ func respond(_ value: [String: Any]) -> Never {
     }
     exit(0)
 }
+// Separate entry point. The picker receives no profile or credential data.
+if CommandLine.arguments.dropFirst().elementsEqual(["--pick-jdbc"]) {
+    let app = NSApplication.shared
+    app.setActivationPolicy(.accessory)
+    let panel = NSOpenPanel()
+    panel.message = "选择 Kingbase JDBC 驱动文件（.jar）"
+    panel.prompt = "选择"
+    panel.canChooseDirectories = false
+    panel.canChooseFiles = true
+    panel.allowsMultipleSelection = false
+    guard let jar = UTType(filenameExtension: "jar") else { exit(1) }
+    panel.allowedContentTypes = [jar]
+    app.activate(ignoringOtherApps: true)
+    guard panel.runModal() == .OK else { respond(["path": NSNull()]) }
+    guard let url = panel.url, url.isFileURL else { exit(1) }
+    respond(["path": url.path])
+}
+
 let input = FileHandle.standardInput.readDataToEndOfFile()
 guard input.count <= 128 * 1024,
       let request = (try? JSONSerialization.jsonObject(with: input)) as? [String: Any],

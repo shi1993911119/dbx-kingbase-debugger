@@ -40,6 +40,10 @@ var remove = advapi.NewProc("CredDeleteW")
 var free = advapi.NewProc("CredFree")
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--pick-jdbc" {
+		_ = json.NewEncoder(os.Stdout).Encode(pickJDBC())
+		return
+	}
 	reply := handle()
 	_ = json.NewEncoder(os.Stdout).Encode(reply)
 }

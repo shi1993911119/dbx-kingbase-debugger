@@ -29,14 +29,33 @@ async function harness(initial=[],vaultAvailable=true,vaultLabel="系统凭据�
     if(method==="debug/stop"){state="cancelled";revision++;return status();}
     throw Error("Unexpected API: "+method);
   }};
-  w.dbxPlugin=host;for(const f of ["ui/forms.js","ui/launcher.js","ui/call-import.js","ui/app.js"])w.eval(read(f));
+  w.dbxPlugin=host;for(const f of ["ui/forms.js","ui/dbx.js","ui/launcher.js","ui/call-import.js","ui/app.js"])w.eval(read(f));
   await until(()=>$("connectionDialog").open&&!$("profileNew").disabled);
   return{w,$,calls,events,vault,setFail:v=>fail=v,delay:()=>release=true,release:()=>{const r=release;release=undefined;r();},hasPending:()=>typeof release==="function",dispose:()=>w.close()};
 }
 function fill(h){for(const [id,v] of Object.entries({profileName:"本地测试",profileHost:"localhost",profileDatabase:"demo_db",profileUsername:"demo_user",profileJdbcJar:"/driver.jar",profilePassword:"LOCAL_SECRET"}))h.$(id).value=v;}
 function submit(h){h.$("profileConnect").click();}
 async function main(){
-  let h=await harness();fill(h);h.$("profileSave").click();await until(()=>h.$("profileMessage").textContent.includes("配置已保存"));
+  let h=await harness();fill(h);
+  const invoke=h.w.dbxPlugin.invoke,pick=()=>h.$("profilePickJar").click(),field=h.$("profileJdbcJar");
+  let resolvePicker,rejectPicker,picks=0;
+  h.w.dbxPlugin.invoke=(method,p,...rest)=>{
+    if(method!=="profiles/pickJdbc")return invoke(method,p,...rest);
+    assert.deepEqual(Object.keys(p),["tabId"],"no password or connection details sent to picker");
+    picks++;return new Promise((resolve,reject)=>{resolvePicker=resolve;rejectPicker=reject;});
+  };
+  pick();pick();await until(()=>picks===1);
+  assert(field.disabled && h.$("profileNew").disabled && h.$("profileConnect").disabled && h.$("profilePickJar").disabled);
+  resolvePicker({path:null});await until(()=>!field.disabled);
+  assert.equal(field.value,"/driver.jar","cancel preserves original driver");
+  pick();await until(()=>picks===2);rejectPicker(Error("请手动输入驱动绝对路径"));await until(()=>!field.disabled);
+  assert.match(h.$("profileMessage").textContent,/手动/);assert.equal(field.value,"/driver.jar");
+  const chosen="D:\\金仓 驱动\\kingbase8.jar";
+  pick();await until(()=>picks===3);resolvePicker({path:chosen});await until(()=>!field.disabled);
+  assert.equal(field.value,chosen);assert.equal(h.$("profilePassword").value,"LOCAL_SECRET");
+  assert(!h.calls.some(c=>["profiles/save","profiles/connect","profiles/test"].includes(c.method)));
+  h.$("profileSave").click();await until(()=>h.$("profileMessage").textContent.includes("配置已保存"));
+  assert.equal(h.calls.find(c=>c.method==="profiles/save").p.profile.jdbcJar,chosen);
   assert.equal(h.calls.some(c=>c.method==="profiles/connect"),false,"saving cannot connect or run target");
   assert.equal(h.calls.find(c=>c.method==="profiles/save").p.profile.password,undefined,"password excluded from saved fields");
   assert.equal(h.$("profilePassword").value,"LOCAL_SECRET","saving does not erase locally typed password before connect");
@@ -47,11 +66,17 @@ async function main(){
   assert.ok(h.calls.filter(c=>c.method?.startsWith("debug/")).every(c=>c.p.connectionId.startsWith("private-")),"private IDs stay inside backend calls");
   h.$("parameters").click();h.$("parameterValue0").value="7";h.$("parameterValue0").dispatchEvent(new h.w.Event("input"));h.$("parameterConfirm").click();
   await h.events.context({launcher:true});h.$("parameters").click();assert.equal(h.$("parameterValue0").value,"7","top reentry preserves parameter draft");h.$("parameterCancel").click();
-  h.$("manageConnections").click();await until(()=>h.$("connectionDialog").open&&!h.$("profileConnect").disabled);assert.equal(h.$("profileConnect").textContent,"返回调试");assert.equal(h.$("profileHost").disabled,true);submit(h);await tick();assert.equal(h.calls.filter(c=>c.method==="profiles/connect").length,1,"returning to active profile never reconnects");
-  h.$("start").click();h.$("parameterConfirm").click();await until(()=>h.$("state").textContent==="已暂停");assert.equal(h.$("manageConnections").disabled,true,"switch disabled during debug");h.$("stop").click();await until(()=>h.$("state").textContent==="已停止");
+  h.$("manageConnections").click();await until(()=>h.$("connectionDialog").open&&!h.$("profileConnect").disabled);assert.equal(h.$("profileConnect").textContent,"返回调试");assert.equal(h.$("profileHost").disabled,true);assert(h.$("profilePickJar").disabled);submit(h);await tick();assert.equal(h.calls.filter(c=>c.method==="profiles/connect").length,1,"returning to active profile never reconnects");
+  h.$("start").click();assert.ok(!h.$("parameterDialog").open);await until(()=>h.$("state").textContent==="已暂停");assert.equal(h.$("manageConnections").disabled,true,"switch disabled during debug");h.$("stop").click();await until(()=>h.$("state").textContent==="已停止");
   h.$("manageConnections").click();await until(()=>!h.$("profileDisconnect").disabled);h.$("profileDisconnect").click();await until(()=>h.$("profileMessage").textContent.includes("连接已断开"));assert.equal(h.$("start").disabled,true);assert.equal(h.$("profilePassword").value,"");
   h.$("profileDelete").click();assert.equal(h.$("profileDeleteConfirm").hidden,false);h.$("profileDeleteCancel").click();assert.equal(h.calls.some(c=>c.method==="profiles/delete"),false);
   h.$("profileDelete").click();h.$("profileDeleteConfirmButton").click();await until(()=>h.$("profileMessage").textContent.includes("配置已删除"));assert.equal(h.$("profileSelect").options.length,1);h.dispose();
+
+  h=await harness();
+  h.w.dbxPlugin.invoke=()=>new Promise(resolve=>resolvePicker=resolve);
+  const before=resolvePicker;pick();await until(()=>before!==resolvePicker);
+  const closePicker=h.events.close();assert(h.calls.some(c=>c.notify?.[0]==="profiles/cancelPickJdbc"));
+  resolvePicker({path:chosen});await closePicker;assert.equal(h.$("profileJdbcJar").value,"");h.dispose();
 
   h=await harness([profile("private-one")]);h.$("profilePassword").value="LOCAL_SECRET";h.setFail(true);submit(h);await until(()=>h.$("profileMessage").textContent==="连接失败");assert.equal(h.$("connectionDialog").open,true);assert.equal(h.$("profilePassword").value,"");assert.equal(h.$("profileConnect").disabled,false,"failed connection permits retry");
   h.setFail(false);h.$("profilePassword").value="RETRY_SECRET";h.delay();submit(h);await until(()=>h.hasPending());const closing=h.events.close();h.release();await closing;
@@ -73,6 +98,6 @@ async function main(){
   h=await harness([profile("private-no-vault")],false);assert.equal(h.$("profileRememberPassword").disabled,true);assert.match(h.$("profilePasswordStatus").textContent,/不可用/);h.dispose();
   h=await harness([],true,"Windows 凭据管理器");assert.match(h.$("profilePasswordLabel").textContent,/Windows 凭据管理器/);assert.match(h.$("connectionHelp").textContent,/Windows 凭据管理器/);h.dispose();
   h=await harness([],true,"macOS 钥匙串");assert.match(h.$("profilePasswordLabel").textContent,/macOS 钥匙串/);h.dispose();
-  console.log("PASS: plugin profiles CRUD, secret-free profile fields, tests/connect, duplicate submits, singleton/drafts, active-run guard, disconnect/delete, retries/close races; Keychain opt-in, save/use/replace/remove, blank field and no secret hydration, endpoint binding, save only after successful connect, unavailable fallback; no host connection API");
+  console.log("PASS: plugin profiles CRUD, secret-free profile fields, tests/connect, duplicate submits, singleton/drafts, active-run guard, disconnect/delete, retries/close races; Keychain opt-in, save/use/replace/remove, blank field and no secret hydration, endpoint binding, save only after successful connect, unavailable fallback; legacy host without connections API");
 }
 main().catch(e=>{console.error(e);process.exit(1);});

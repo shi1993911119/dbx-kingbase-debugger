@@ -14,3 +14,13 @@ func TestCredentialLayoutAMD64(t *testing.T) {
 		t.Fatal("CREDENTIALW layout does not match the Windows x64 ABI")
 	}
 }
+
+func TestOpenFileNameLayoutAMD64(t *testing.T) {
+	if unsafe.Sizeof(uintptr(0)) != 8 {
+		t.Skip("Windows x64 release layout")
+	}
+	var f openFileName
+	if unsafe.Sizeof(f) != 152 || unsafe.Offsetof(f.file) != 48 || unsafe.Offsetof(f.flags) != 96 || unsafe.Offsetof(f.flagsEx) != 148 {
+		t.Fatal("OPENFILENAMEW layout does not match the Windows x64 ABI")
+	}
+}

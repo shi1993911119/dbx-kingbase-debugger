@@ -20,10 +20,13 @@
       {id:"breakpoint",key:"F8",ctrl:true,label:breakpointShortcut,aria:"Control+F8"}
     ])
   ];
+  const startShortcut=shortcuts.find(binding=>binding.id==="start").label;
   let connections, connectionBusy=false, stopPending=false, disposed=false;
   let host, connectionId=null, status={state:"idle",generation:""}, revision=-1, routines=[], selected=null, sourceOid=0, sourceText="", breakpoints=new Set(), busy=false, poll, inspectSerial=0;
   let searchTimer, searchSerial=0, searching=false, selectionSerial=0, parameterMetadata=null, dialogRun=false, dialogOid=0;
   const argumentDrafts=new Map();
+  // Only an explicit Save prepares the next Start. Imported drafts can still be unreviewed.
+  let savedForStart=null;
   const importNotes=new Map();let importSerial=0,pendingImport=null;
   let resultSerial=0, resultKey="", resultOutputs=[];
   let sourceCursor={oid:0,line:0};
@@ -51,6 +54,7 @@
     $("routine").disabled=blocked||running||searching;
     $("parameters").disabled=blocked||running||searching||!selected||!parameterMetadata?.supported;
     $("start").disabled=blocked||running||searching||!selected||!connectionId||!parameterMetadata?.supported;
+    $("start").title=`开始调试（${startShortcut}） · ${savedForStart?"使用已保存的参数直接运行":"先确认参数"}`;
     $("parameterConfirm").disabled=blocked||running||!selected||!parameterMetadata?.supported;
     for(const id of ["stepOver","stepInto","continue"])$(id).disabled=blocked||!paused;
     $("stop").disabled=stopPending||!running||status.state==="stopping"||!status.generation;
@@ -112,12 +116,89 @@
       event.preventDefault();event.stopPropagation();void toggleBreakpoint(line);
     }else if(!$(match.id).disabled){event.preventDefault();event.stopPropagation();$(match.id).click();}
   }
-  function table(id,columns,rows,emptyText) {
+  const selectKeys=macKeymap?"⌘A":"Ctrl+A", copyKeys=macKeymap?"⌘C":"Ctrl+C";
+  let copySerial=0, copyTimer;
+  function clearCopyStatus() {
+    ++copySerial;
+    clearTimeout(copyTimer);
+    $("variableCopyStatus").textContent="";
+  }
+  async function copyVariable(field,text) {
+    clearCopyStatus();
+    const serial=copySerial;
+    const current=()=>serial===copySerial && field.isConnected && !disposed;
+    try {
+      // DBX writes on behalf of the sandboxed frame. Never read the clipboard.
+      if(host.clipboard?.writeText)await host.clipboard.writeText(text);
+      else if(host.copy)await host.copy(text);
+      else await navigator.clipboard.writeText(text);
+      if(!current())return;
+      $("variableCopyStatus").textContent="已复制";
+      copyTimer=setTimeout(clearCopyStatus,1800);
+    }catch{
+      if(!current())return;
+      field.focus();
+      field.select();
+      $("variableCopyStatus").textContent=`已全选，按 ${copyKeys} 复制`;
+    }
+  }
+  function appendVariableValue(tr,row) {
+    const name=value(row,["name","varname"],"变量");
+    const raw=value(row,["value","varvalue"],null), text=raw===null?"NULL":String(raw);
+    const cell=document.createElement("td"), field=document.createElement("textarea");
+    cell.className="variable-cell";
+    field.className="variable-value code";
+    field.readOnly=true;
+    field.spellcheck=false;
+    field.wrap="off";
+    field.cols=1;
+    field.rows=text.split(/\r\n?|\n/,3).length;
+    // Keep the original string for the button. A textarea normalizes CRLF to LF.
+    field.defaultValue=text;
+    field.placeholder="空字符串";
+    field.setAttribute("aria-label",`${name} 的值`);
+    field.title=`${selectKeys} 全选，${copyKeys} 复制`;
+    if(raw===null)field.classList.add("sql-null");
+    field.addEventListener("keydown",event=>{
+      if(event.defaultPrevented||event.isComposing||event.altKey||event.shiftKey||!(event.ctrlKey||event.metaKey))return;
+      if(event.key.toLowerCase()!=="a"&&event.code!=="KeyA")return;
+      event.preventDefault();
+      event.stopPropagation();
+      field.select();
+    });
+    const action=document.createElement("td"), button=document.createElement("button");
+    action.className="variable-action";
+    button.className="variable-copy";
+    button.type="button";
+    button.textContent="复制";
+    button.setAttribute("aria-label",`复制 ${name} 的值`);
+    button.disabled=text==="";
+    button.title=button.disabled?"空字符串，无内容可复制":raw===null?"复制文本 NULL":"复制完整值";
+    button.addEventListener("click",()=>copyVariable(field,text));
+    cell.append(field);
+    action.append(button);
+    tr.append(cell,action);
+  }
+  function table(id,columns,rows,emptyText,valueLabel) {
     const container=$(id);container.replaceChildren();
+    if(valueLabel)clearCopyStatus();
     if(!rows?.length){const p=document.createElement("p");p.className="empty";p.textContent=emptyText;container.append(p);return;}
     const table=document.createElement("table"),head=document.createElement("thead"),tr=document.createElement("tr"),body=document.createElement("tbody");
-    for(const [label] of columns){const th=document.createElement("th");th.textContent=label;tr.append(th);}head.append(tr);
-    for(const row of rows){const tr=document.createElement("tr");for(const [,keys] of columns){const td=document.createElement("td"),v=value(row,keys,null);td.textContent=v===null?"NULL":String(v);td.title=td.textContent;tr.append(td);}body.append(tr);}table.append(head,body);container.append(table);
+    for(const [label] of columns){const th=document.createElement("th");th.textContent=label;tr.append(th);}
+    if(valueLabel){
+      const th=document.createElement("th");th.textContent=valueLabel;th.colSpan=2;tr.append(th);
+    }
+    head.append(tr);
+    for(const row of rows){
+      const tr=document.createElement("tr");
+      for(const [,keys] of columns){
+        const td=document.createElement("td"),v=value(row,keys,null);
+        td.textContent=v===null?"NULL":String(v);td.title=td.textContent;tr.append(td);
+      }
+      if(valueLabel)appendVariableValue(tr,row);
+      body.append(tr);
+    }
+    table.append(head,body);container.append(table);
   }
   function showOutputTab(results) {
     $("outputTab").setAttribute("aria-selected",String(!results));$("resultTab").setAttribute("aria-selected",String(results));
@@ -161,25 +242,32 @@
   }
   function clearSelection() {
     closeImport();
+    savedForStart=null;
     ++selectionSerial;selected=null;parameterMetadata=null;sourceText="";sourceOid=0;sourceCursor={oid:0,line:0};breakpoints.clear();
     $("parameterSummary").textContent="选择对象后填写参数";$("sourceTitle").textContent="源码";$("sourceOid").textContent="";
     if($("parameterDialog").open)$("parameterDialog").close();
     renderControls();renderSource();
   }
-  async function loadRoutines() {
+  async function loadRoutines(target) {
     clearTimeout(searchTimer);
     if(!connectionId||active.has(status.state))return;
     const id=connectionId,serial=++searchSerial,schema=$("schema").value.trim(),search=$("routineSearch").value.trim();
     clearSelection();searching=true;$("routineCount").textContent="正在搜索…";renderControls();
     try {
-      const loaded=await invoke("debug/listRoutines",{schema,search});
+      const exact=!!target?.routine;
+      const loaded=await invoke("debug/listRoutines",{schema,search,...(exact?{exactKind:target.kind}:{})});
       if(id!==connectionId||serial!==searchSerial)return;
       routines=Array.isArray(loaded)?loaded:loaded.items||[];
+      if(exact)routines=routines.filter(row=>row.routine_name===target.routine&&row.kind===target.kind&&row.schema_name===schema);
       const select=$("routine");select.replaceChildren();
       const placeholder=document.createElement("option");placeholder.value="";placeholder.textContent=routines.length?"选择 PL/SQL 对象":search?"没有匹配的过程或函数":"此模式没有可调试的过程或函数";select.append(placeholder);
       for(const r of routines){const option=document.createElement("option");option.value=String(r.oid);option.textContent=`${r.kind==="f"?"函数":"过程"} · ${r.schema_name}.${r.routine_name}(${r.arguments||""})`;option.title=option.textContent;select.append(option);}
       $("routineCount").textContent=loaded.truncated?"显示前 500 个结果，请输入更完整的名称缩小范围":`${search?"匹配":"已加载"} ${routines.length} 个对象`;
       message(search?`名称包含「${search}」的搜索已完成。选择对象后可逐项填写参数。`:"可输入部分名称搜索过程或函数，再选择对象填写参数。");
+      if(exact){
+        if(!routines.length)message(`在 ${schema} 中未找到目标${target.kind==="f"?"函数":"过程"}「${search}」，请核对模式和名称。`,true);
+        else if(routines.length>1)message(`发现 ${routines.length} 个同名重载，请按参数签名选择目标。`);
+      }
     } catch(e){if(id===connectionId&&serial===searchSerial){routines=[];$("routine").replaceChildren();$("routineCount").textContent="搜索失败，请重试";message(e.message||String(e),true);}}
     finally{if(id===connectionId&&serial===searchSerial){searching=false;renderControls();}}
     if(id===connectionId&&serial===searchSerial&&routines.length===1){$("routine").value=String(routines[0].oid);await selectRoutine();}
@@ -259,7 +347,7 @@
         $("sourceTitle").textContent=`${selected.schema_name}.${selected.routine_name}`;$("sourceOid").textContent=`OID ${sourceOid}`;
         argumentDrafts.set(draftKey(),chosen.draft);
         const notice=`已从调用文本导入 ${chosen.draft.length} 个参数，尚未执行。${chosen.forcedOut?` ${chosen.forcedOut} 个 OUT 参数的文本初值已按数据库签名设为 NULL。`:""}${parsed.diagnostics?` ${parsed.diagnostics} 条 DBMS_OUTPUT.PUT_LINE 仅作识别，返回参数和过程自身输出由工作台显示。`:""}`;
-        importNotes.set(draftKey(),notice);$("parameterSummary").textContent=parameterSummary(true);message("调用文本已导入，请检查参数；点击「开始调试」后才执行。");imported=true;
+        importNotes.set(draftKey(),notice);$("parameterSummary").textContent=parameterSummary();message("调用文本已导入，请核对连接、对象和参数。");imported=true;
       }catch(e){if(current())$("importError").textContent=e.message||String(e);}
     });
     if(imported&&id===connectionId)openParameters(false);
@@ -268,7 +356,7 @@
   function openParameters(run) {
     if(busy||active.has(status.state)||!selected||!parameterMetadata?.supported)return;
     dialogRun=run;dialogOid=Number(selected.oid);
-    $("parameterRoutine").textContent=`${selected.schema_name}.${selected.routine_name}(${selected.arguments||""})`;
+    $("parameterRoutine").textContent=$("connection").textContent+"\n"+`${selected.schema_name}.${selected.routine_name}(${selected.arguments||""})`;
     $("parameterConfirm").textContent=run?"开始调试":"保存参数";$("parameterError").textContent="";
     $("parameterImport").textContent=importNotes.get(draftKey())||"";$("parameterImport").hidden=!$("parameterImport").textContent;
     const rows=$("parameterRows");rows.replaceChildren();
@@ -293,14 +381,26 @@
     $("parameterDialog").showModal();
     const first=rows.querySelector('input[type="text"]:not(:disabled)');if(first)first.focus();else $("parameterConfirm").focus();
   }
-  async function saveParameters(event) {
+  function saveParameters(event) {
     event.preventDefault();
-    if(!selected||dialogOid!==Number(selected.oid)||busy||active.has(status.state))return;
+    if(!$("parameterDialog").open||!selected||dialogOid!==Number(selected.oid)||busy||active.has(status.state))return;
     const draft=Array.from($("parameterRows").querySelectorAll("[data-parameter]")).map((row,i)=>({value:fixedNull(parameterMetadata.parameters[i])?"":row.querySelector('input[type="text"]').value,isNull:fixedNull(parameterMetadata.parameters[i])||row.querySelector('input[type="checkbox"]').checked}));
     argumentDrafts.set(draftKey(),draft);$("parameterSummary").textContent=parameterSummary(true);
-    closeParameters();if(!dialogRun)return;
+    closeParameters();
+    if(dialogRun)return startDebug(draft);
+    savedForStart=draft;
+    renderControls();
+    message("参数已保存。下次点「开始调试」将直接运行，可点「填写参数」修改。");
+  }
+  function startOrConfirm() {
+    if($("start").disabled||document.querySelector("dialog[open]"))return;
+    if(savedForStart)return startDebug(savedForStart);
+    openParameters(true);
+  }
+  function startDebug(draft) {
+    savedForStart=null;
     const oid=Number(selected.oid),args=draft.map(p=>p.isNull?null:p.value);
-    await action(async()=>{message("正在启动调试……");accept(await invoke("debug/start",{oid,arguments:args}));});
+    return action(async()=>{message("正在启动调试……");accept(await invoke("debug/start",{oid,arguments:args}));});
   }
   async function inspect() {
     const generation=status.generation,serial=++inspectSerial,id=connectionId;
@@ -308,7 +408,7 @@
       const snapshot=await invoke("debug/inspect",{generation});
       if(id!==connectionId||serial!==inspectSerial||generation!==status.generation||status.state!=="paused")return;
       breakpoints=new Set((snapshot.breakpoints||[]).map(b=>`${bpOid(b)}:${bpLine(b)}`));
-      table("variables",[["名称",["name","varname"]],["类型 OID",["dtype","typeoid","type"]],["值",["value","varvalue"]]],snapshot.variables,"当前帧没有可见变量。");
+      table("variables",[["名称",["name","varname"]],["类型 OID",["dtype","typeoid","type"]]],snapshot.variables,"当前帧没有可见变量。","值");
       table("stack",[["帧",["callcount","level","frame"]],["对象",["targetname","name"]],["行",["linenumber","line"]]],snapshot.stack,"当前没有调用帧。");
       const oid=bpOid(status.position);
       if(oid){const data=await invoke("debug/source",{oid});if(serial!==inspectSerial||generation!==status.generation||status.state!=="paused")return;sourceOid=oid;sourceText=data.source||"";$("sourceTitle").textContent=value(status.position,["targetname","name"],"源码");$("sourceOid").textContent=`OID ${oid}`;}
@@ -326,7 +426,12 @@
     else if(status.state==="cancelled")message("调试已停止，两条专用连接已清理。");
     else if(status.state==="waiting")message("入口断点已设置，等待专用执行连接进入目标对象。");
     if(status.state==="paused")inspect();
-    else{++inspectSerial;const running=active.has(status.state),idle=status.state==="idle";table("variables",[["名称",["name"]],["方向",["mode"]],["类型",["type"]],["返回值",["value"]]],status.state==="finished"?status.outputs:[],running?"运行中；变量将在暂停后刷新。":idle?"暂停后显示变量与参数。":"本次调试已结束；再次暂停后显示变量。");table("stack",[],[],running?"运行中；调用栈将在暂停后刷新。":idle?"暂停后显示调用栈。":"本次调试已结束；再次暂停后显示调用栈。");}
+    else{
+      ++inspectSerial;
+      const running=active.has(status.state),idle=status.state==="idle";
+      table("variables",[["名称",["name"]],["方向",["mode"]],["类型",["type"]]],status.state==="finished"?status.outputs:[],running?"运行中；变量将在暂停后刷新。":idle?"暂停后显示变量与参数。":"本次调试已结束；再次暂停后显示变量。","返回值");
+      table("stack",[],[],running?"运行中；调用栈将在暂停后刷新。":idle?"暂停后显示调用栈。":"本次调试已结束；再次暂停后显示调用栈。");
+    }
   }
   async function toggleBreakpoint(line) {
     if(busy||connectionBusy||stopPending||status.state!=="paused"||!status.generation||!sourceOid)return;
@@ -339,15 +444,28 @@
   }
   async function contextChanged(context) {
     const id=context?.debugProfileId||context?.connectionId||context?.connection?.id||"";
-    if(id===connectionId)return;
+    const target=context?.target;
+    if(id===connectionId){
+      if(target?.routine&&!active.has(status.state)){
+        $("schema").value=target.schema||status.preflight?.user||"";
+        $("routineSearch").value=target.routine;
+        await loadRoutines(target);
+      }
+      return;
+    }
     clearTimeout(searchTimer);++searchSerial;searching=false;clearSelection();clearResults();argumentDrafts.clear();importNotes.clear();$("importText").value="";$("routineSearch").value="";connectionId=id;revision=-1;status={state:"idle",generation:""};selected=null;routines=[];sourceOid=0;sourceText="";breakpoints.clear();++inspectSerial;
-    $("routine").replaceChildren();$("connection").textContent=id?(context?.profile?.name||context?.connection?.name||context?.name||"金仓调试连接"):"尚未连接";renderControls();renderSource();
+    const label=context?.profile?.name||context?.connection?.name||context?.name||"金仓调试连接";
+    table("variables",[],[],"暂停后显示变量与参数。","值");
+    table("stack",[],[],"暂停后显示调用栈。");
+    $("routine").replaceChildren();
+    $("connection").textContent=id?[label,window.KingbaseDBX.endpoint(context?.profile)].filter(Boolean).join(" · "):"尚未连接";
+    renderControls();renderSource();
     if(!id){$("state").textContent="等待连接";message("点击“连接管理…”选择或新建插件内的调试连接。");return;}
-    try{accept(context?.status||await invoke("debug/status"));if(id!==connectionId)return;if(!active.has(status.state)){const pf=await invoke("debug/preflight");if(id!==connectionId)return;$("schema").value=pf.user||"";await loadRoutines();}}
+    try{accept(context?.status||await invoke("debug/status"));if(id!==connectionId)return;if(!active.has(status.state)){const pf=await invoke("debug/preflight");if(id!==connectionId)return;$("schema").value=target?.schema||pf.user||"";$("routineSearch").value=target?.routine||"";await loadRoutines(target);}}
     catch(e){message(e.message||String(e),true);}
   }
   $("refresh").addEventListener("click",loadRoutines);$("routineSearch").addEventListener("input",scheduleSearch);$("routineSearch").addEventListener("keydown",event=>{if(event.key==="Enter"){event.preventDefault();loadRoutines();}});$("schema").addEventListener("change",loadRoutines);for(const event of ["input","change","blur"])$("routine").addEventListener(event,routineChanged);$("clear").addEventListener("click",()=>$("output").textContent="");
-  $("parameters").addEventListener("click",()=>openParameters(false));$("start").addEventListener("click",()=>openParameters(true));
+  $("parameters").addEventListener("click",()=>openParameters(false));$("start").addEventListener("click",startOrConfirm);
   $("importCall").addEventListener("click",openImport);window.KingbaseForms.bind("importForm","importConfirm",importCall);
   $("importCancel").addEventListener("click",closeImport);$("importClose").addEventListener("click",closeImport);$("importDialog").addEventListener("close",()=>{++importSerial;pendingImport=null;});
   $("importText").addEventListener("input",()=>{++importSerial;resetImportChoices();$("importError").textContent="";});
@@ -366,7 +484,7 @@
       $("source").setAttribute("aria-keyshortcuts",binding.aria);$("source").setAttribute("aria-label",`过程源码；暂停后 ${binding.label} 切换所选行断点`);
     }else{
       const button=$(binding.id),label=button.childNodes[0].textContent.trim();
-      button.querySelector("kbd").textContent=binding.label;button.setAttribute("aria-keyshortcuts",binding.aria);button.title=`${label}（${binding.label}）${binding.id==="start"?"；先确认参数":""}`;
+      button.querySelector("kbd").textContent=binding.label;button.setAttribute("aria-keyshortcuts",binding.aria);button.title=`${label}（${binding.label}）`;
     }
   }
   $("source").addEventListener("click",selectSourceLine);$("source").addEventListener("focusin",selectSourceLine);
@@ -383,18 +501,24 @@
       if(event.method==="debug/state")accept(event.params);
       else if(event.method==="debug/output"&&event.params.generation===status.generation)log(event.params.text);
     });
-    if(context?.connectionId||context?.connection?.id){
+    // Older provider-based workbenches used a bare backend session ID.
+    // DBX sidebar IDs always go through a saved, private debugger profile.
+    if(!context?.dbType&&!context?.routine&&!host.capabilities?.connectionsApi&&(context?.connectionId||context?.connection?.id)){
       $("manageConnections").hidden=true;host.onContext(contextChanged);await contextChanged(context);
     }else{
       await contextChanged({});
       connections=await window.KingbaseConnections.create(host,{
-        isLocked:()=>busy||active.has(status.state),
+        isLocked:()=>busy||active.has(status.state)||$("parameterDialog").open||$("importDialog").open,
         onBusy:value=>{connectionBusy=value;renderControls();},
-        onConnected:(profile,next)=>contextChanged({debugProfileId:profile.id,profile,status:next}),
+        onConnected:(profile,next,target)=>contextChanged({debugProfileId:next?.connectionId||profile.sessionId||profile.id,profile,status:next,target}),
         onDisconnected:()=>contextChanged({})
       });
-      // Reopening the singleton toolbar tab must preserve its draft and live session.
-      host.onContext(()=>{});
+      host.onContext(raw=>{
+        const target=window.KingbaseDBX.context(raw);
+        if(target&&!disposed)return connections.open(target);
+      });
+      if(disposed)return;
+      await connections.open(window.KingbaseDBX.context(context));
     }
     poll=setInterval(async()=>{if(!connectionId||!active.has(status.state))return;try{accept(await invoke("debug/status"));}catch(e){message(e.message||String(e),true);}},2000);
   }

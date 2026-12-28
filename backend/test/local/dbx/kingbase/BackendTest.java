@@ -20,7 +20,9 @@ public final class BackendTest {
     public static void main(String[] args)throws Exception{
         String jar=args[0];
         protocol();
+        jdbcPicker(jar);
         profiles(jar);
+        dbxBindings(jar);
         passwordProfiles(jar);
         Driver.reset();StringWriter out=new StringWriter();Main m=server(out);
         try{
@@ -85,6 +87,28 @@ public final class BackendTest {
         modes(jar);
         cursors(jar);
         System.out.println("PASS: "+checks+" backend assertions");
+    }
+    static void jdbcPicker(String jar) throws Exception {
+        Path dir=Files.createTempDirectory("jdbc picker ");
+        Path driver=dir.resolve("金仓 驱动.JAR"), other=dir.resolve("driver.txt"), folder=dir.resolve("directory.jar");
+        try {
+            Files.copy(Paths.get(jar),driver);
+            Files.createFile(other);
+            Files.createDirectory(folder);
+            String selected=JdbcPicker.selectedPath(Main.JSON.toJson(Main.map("path",driver.toString())));
+            check(driver.toString().equals(selected),"picker preserves an absolute Unicode path with spaces");
+            try(Main.Factory ignored=new Main.Factory(lifecycle(selected))) { check(true,"picked uppercase JAR is loadable"); }
+            check(JdbcPicker.selectedPath("{\"path\":null}")==null,"cancelling the file picker returns no path");
+            for(String invalid:List.of("relative.jar",folder.toString(),other.toString(),dir.resolve("missing.jar").toString(),"bad\nname.jar")) {
+                try { JdbcPicker.selectedPath(Main.JSON.toJson(Main.map("path",invalid)));throw new AssertionError("invalid driver accepted"); }
+                catch(Main.Failure e) { check(e.code==-32602,"reject invalid driver paths"); }
+            }
+            JdbcPicker unavailable=new JdbcPicker(null);
+            try { unavailable.pick("test");throw new AssertionError("missing helper accepted"); }
+            catch(Main.Failure e) { check(e.code==-32025 && e.getMessage().contains("手动"),"manual path fallback if picker is unavailable"); }
+        } finally {
+            Files.deleteIfExists(driver);Files.deleteIfExists(other);Files.deleteIfExists(folder);Files.deleteIfExists(dir);
+        }
     }
     static void modes(String jar) throws Exception {
         for (boolean function : new boolean[]{false, true}) {
@@ -170,6 +194,66 @@ public final class BackendTest {
             Files.writeString(directory.resolve("debugger-connections.json"),"broken");
             try{m.profiles.save(profile);throw new AssertionError("overwrote corrupt config");}catch(Main.Failure e){check(Files.readString(directory.resolve("debugger-connections.json")).equals("broken"),"invalid configuration is retained, never overwritten");}
         } finally {m.close();try(java.util.stream.Stream<Path> files=Files.walk(directory)){files.sorted(Comparator.reverseOrder()).forEach(p->{try{Files.delete(p);}catch(IOException e){throw new UncheckedIOException(e);}});}}
+    }
+    static void dbxBindings(String jar) throws Exception {
+        Path dir = Files.createTempDirectory("dbx-tab-test-");
+        Main m = new Main(new PrintWriter(new StringWriter()),dir.toString(),new MemoryVault());
+        try {
+            Driver.reset();
+            for (String type : Arrays.asList("connection","routine")) {
+                String method = "contextMenu/resolve/" + Main.ID + "." + type;
+                JsonObject params = new JsonObject(), context = new JsonObject();
+                params.add(type,context);
+                context.addProperty("dbType","kingbase");
+                check(Main.JSON.toJson(m.dispatch(method,params)).contains(Main.ID+".main"),"menu routes to debugger");
+                context.addProperty("dbType","postgres");
+                check(Main.JSON.toJson(m.dispatch(method,params)).equals("{\"items\":[]}"),"other DB types hidden");
+                context.addProperty("dbType","kingbase");context.addProperty("packageName","pkg");
+                check(Main.JSON.toJson(m.dispatch(method,params)).equals("{\"items\":[]}"),"package members hidden");
+            }
+            JsonObject data=json("{\"name\":\"demo\",\"database\":\"demo_db\",\"host\":\"localhost\",\"port\":54321,\"username\":\"demo_user\",\"timeout\":30,\"dbxConnectionId\":\"kb-001\"}");
+            data.addProperty("jdbcJar",jar);
+            JsonObject save = new JsonObject();save.add("profile",data);
+            JsonObject saved=(JsonObject)m.dispatch("profiles/save",save);
+            String id=Main.Profiles.id(saved);
+            check(new Main.Profiles(dir.toString()).get(id).get("dbxConnectionId").getAsString().equals("kb-001"),"link survives restart");
+            try {m.dispatch("profiles/save",save);throw new AssertionError("ambiguous link");}
+            catch(Main.Failure e){check(e.code==-32602,"no duplicate binding for same DB");}
+            data.addProperty("database","other_db");
+            m.dispatch("profiles/save",save);
+            check(m.profiles.list().size()==2,"one DBX host may have multiple databases");
+            data.addProperty("dbxConnectionId","bad@id");
+            try {m.dispatch("profiles/save",save);throw new AssertionError("malformed binding");}
+            catch(Main.Failure e){check(e.code==-32602,"reject malformed link");}
+            JsonObject a=json("{\"tabId\":\"tab-A\",\"requestToken\":\"connect-a\"}");
+            a.addProperty("id",id);a.add("expectedProfile",saved);
+            JsonObject b=a.deepCopy();b.addProperty("tabId","tab-B");b.addProperty("requestToken","connect-b");
+            b.getAsJsonObject("expectedProfile").addProperty("username","changed");
+            try {m.dispatch("profiles/connect",b);throw new AssertionError("stale link");}
+            catch(Main.Failure e){check(e.code==-32021 && Driver.opened.get()==0,"stale automatic connection rejected");}
+            b.add("expectedProfile",saved);
+            m.dispatch("profiles/connect",a);
+            Main.Session first=m.sessions.get(id+":tab-A");
+            first.state="paused";
+            check(!Main.JSON.toJson(m.dispatch("profiles/list",b)).contains("\"connected\":true"),"other tab never adopts session");
+            m.dispatch("profiles/connect",b);
+            check(m.sessions.size()==2 && !first.closed && Driver.opened.get()==4,"each tab has two independent physical sessions");
+            JsonObject lookup=json("{\"schema\":\"demo_user\",\"search\":\"probe\",\"exactKind\":\"p\"}");
+            lookup.addProperty("connectionId",id+":tab-B");
+            m.dispatch("debug/listRoutines",lookup);
+            check(Driver.catalogParams.equals(Map.of(1,"demo_user",2,"probe",3,"p")) &&
+                Driver.sqls.stream().anyMatch(sql -> sql.contains("p.proname=? AND p.prokind::text=?")),"exact menu target uses bound name and kind before limit");
+            check(Driver.calls.get()==0,"menu and source lookup never execute the target");
+            m.dispatch("profiles/disconnect",b);
+            check(m.sessions.size()==1 && !first.closed,"closing one tab preserves the paused tab");
+            try {m.dispatch("profiles/delete",b);throw new AssertionError("deleted profile used by another tab");}
+            catch(Main.Failure e){check(e.code==-32021,"other tabs cannot delete an active profile");}
+            m.dispatch("profiles/disconnect",a);
+            check(m.sessions.isEmpty(),"both tabs close cleanly");
+        } finally {
+            m.close();
+            Files.deleteIfExists(dir.resolve("debugger-connections.json"));Files.deleteIfExists(dir);
+        }
     }
     static final class MemoryVault implements PasswordVault {
         final Map<String,String> data = new HashMap<>();boolean denied;

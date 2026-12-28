@@ -36,7 +36,7 @@ jobs:
         run: |
           node -e 'const m=require("./manifest.json");if(process.env.GITHUB_REF!==`refs/tags/v${m.version}`)throw Error("Run this workflow on the matching version tag")'
       - run: npm ci
-      - run: npm install --global --registry https://registry.npmjs.org @dbx-app/plugin-cli@0.1.10
+      - run: npm install --global --registry https://registry.npmjs.org @dbx-app/plugin-cli@0.1.11
       - name: UI regression
         run: npm run test:ui && npm run test:import && npm run test:launcher && npm run test:layout && npm run test:shortcuts
       - run: npx playwright install chromium
